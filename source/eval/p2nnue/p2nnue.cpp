@@ -44,6 +44,12 @@
 #include "p2nnue_auxcheap.h"
 #include "p2nnue_endgame_tempo.h"
 #include "p2nnue_mob.h"   // B6 可動域 (P2_MOB)
+
+#if defined(__EMSCRIPTEN__)
+// 📝 WASM には __rdtsc が無いので、診断用計測 (P2RdGuard ほか) は 0 を記録するスタブを使う。
+static inline unsigned long long p2_rdtsc_stub() { return 0; }
+#define __rdtsc() p2_rdtsc_stub()
+#endif
 // 2026-11-05 (fable): profile 16 (hanging-split) だけが読む board_effect を、 LONG_EFFECT_LIBRARY の無い
 //   ビルドでも compile できるようにする。 profile 16 は p2nnue_threat.h で LE 必須を #error しているので、
 //   LE 無しビルドでこのマクロが 0 を返す経路は THREAT_HANG_SPLIT=false の定数畳み込みで消える。
@@ -11355,7 +11361,12 @@ void load_eval() {
 	//   相対名 = <exe のフォルダ>/<EvalDir>/<名前> (YO の evaluate_nnue.cpp と同じ Path::Combine 2 段)、
 	//   絶対パス = そのまま (Path::Combine が IsAbsolute を素通しする)。 空 = 無効 (進行度 / KH / OPN)。
 	//   読めなければ YO の nn.bin と同じく Error! を出して終了する (黙って別の評価で走らせない)。
+#if defined(__EMSCRIPTEN__)
+	// 📝 wasmではEmscriptenの仮想FS上で動くため、EvalDirをそのまま仮想FS上のパスとして扱う。
+	const std::string eval_dir = g_eval_dir;
+#else
 	const std::string eval_dir = Path::Combine(Directory::GetBinaryFolder(), g_eval_dir);
+#endif
 	auto resolve = [&](const std::string& f) { return f.empty() ? f : Path::Combine(eval_dir, f); };
 	auto die = [](const char* opt, const std::string& p) {
 		sync_cout << "info string Error! " << opt << ": failed to read " << p << sync_endl;
