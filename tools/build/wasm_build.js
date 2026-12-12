@@ -16,9 +16,16 @@ const pkgobjs = [
   },
   {
     name: "k-p",
-    edition: "YANEURAOU_ENGINE_NNUE_KP256",
+    edition: "YANEURAOU_ENGINE_SFNN_ka2_4096_8_64_progress8",
     exportname: "YaneuraOu_K_P",
-    extra: "EVAL_EMBEDDING=ON EM_INITIAL_MEMORY_SIZE=92274688 EXTRA_CPPFLAGS='-DENGINE_OPTIONS=\\\"\"option=name=FV_SCALE=type=spin=default=24=min=1=max=128\\\"\"'",
+    extra: "EM_INITIAL_MEMORY_SIZE=134217728 EXTRA_CPPFLAGS='-DENGINE_OPTIONS=\\\"FV_SCALE=24\\\"'",
+    evalfile: true,
+  },
+  {
+    name: "k-p-micro",
+    edition: "YANEURAOU_ENGINE_SFNN_ka2_2048_8_64_progress8",
+    exportname: "YaneuraOu_K_P_Micro",
+    extra: "EM_INITIAL_MEMORY_SIZE=134217728 EXTRA_CPPFLAGS='-DENGINE_OPTIONS=\\\"FV_SCALE=24\\\"'",
     evalfile: true,
   },
   {
@@ -110,10 +117,10 @@ for(const pkgobj of pkglist) {
       execSync("gzip -cd .dl/suisho5_20211123.halfkp.nnue.cpp.gz > source/nnue/embedded_nnue.cpp");
       break;
     case "k-p":
-      if(!fs.existsSync(".dl/suishopetite_20211123.k_p.nnue.cpp.gz")) {
-        execSync("curl --create-dirs -RLo .dl/suishopetite_20211123.k_p.nnue.cpp.gz https://github.com/mizar/YaneuraOu/releases/download/resource/suishopetite_20211123.k_p.nnue.cpp.gz");
-      }
-      execSync("gzip -cd .dl/suishopetite_20211123.k_p.nnue.cpp.gz > source/nnue/embedded_nnue.cpp");
+      // Tsuyou-11-mini (SFNN_ka2_4096_8_64_progress8): eval is loaded externally from EvalDir.
+      break;
+    case "k-p-micro":
+      // Tsuyou-11-micro (SFNN_ka2_2048_8_64_progress8): eval is loaded externally from EvalDir.
       break;
   }
   // mkdir
@@ -268,7 +275,7 @@ export = ${pkgobj.exportname};
   }
   // make
   const sourceDir = fpath.join(cwd, "source");
-  const makeArgs = `COMPILER=em++ TARGET_CPU=WASM YANEURAOU_EDITION=${pkgobj.edition} TARGET=../${builddirlib}yaneuraou.${pkgobj.name}.js EM_EXPORT_NAME=${pkgobj.exportname} ${pkgobj.extra}`;
+  const makeArgs = `PYTHON=python3 COMPILER=em++ TARGET_CPU=WASM YANEURAOU_EDITION=${pkgobj.edition} TARGET=../${builddirlib}yaneuraou.${pkgobj.name}.js EM_EXPORT_NAME=${pkgobj.exportname} ${pkgobj.extra}`;
   // cleanとビルドを同時に実行すると、生成中のファイルが削除され得る。
   execSync(`make clean ${makeArgs}`, { cwd: sourceDir, stdio: "inherit" });
   await new Promise((resolve, reject) => {
