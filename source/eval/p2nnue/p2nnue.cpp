@@ -21,6 +21,9 @@
 #if defined(USE_AVX2)
 #include <immintrin.h>
 #endif
+#if defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#endif
 #include <memory>
 #include <string>
 #include <type_traits>
@@ -6780,6 +6783,25 @@ static inline std::int32_t dot_u8i8(const std::uint8_t* __restrict a, const std:
 	s = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0x4E));
 	s = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0xB1));
 	std::int32_t sum = _mm_cvtsi128_si32(s);
+	for (; i < n; ++i) sum += (std::int32_t)w[i] * (std::int32_t)a[i];
+	return sum;
+#elif defined(__wasm_simd128__)
+	// v128: u8 x i8 -> i32. Widen both sides to i16 and use the pairwise dot product.
+	// Products are <= 255 * 128, so the i16 lanes hold them and the i32 lanes hold their sums.
+	v128_t acc = wasm_i32x4_splat(0);
+	int i = 0;
+	for (; i + 16 <= n; i += 16) {
+		const v128_t va = wasm_v128_load(a + i);
+		const v128_t vw = wasm_v128_load(w + i);
+		const v128_t lo = wasm_i32x4_dot_i16x8(wasm_u16x8_extend_low_u8x16(va),
+		                                       wasm_i16x8_extend_low_i8x16(vw));
+		const v128_t hi = wasm_i32x4_dot_i16x8(wasm_u16x8_extend_high_u8x16(va),
+		                                       wasm_i16x8_extend_high_i8x16(vw));
+		acc = wasm_i32x4_add(acc, wasm_i32x4_add(lo, hi));
+	}
+	std::int32_t lanes[4];
+	wasm_v128_store(lanes, acc);
+	std::int32_t sum = lanes[0] + lanes[1] + lanes[2] + lanes[3];
 	for (; i < n; ++i) sum += (std::int32_t)w[i] * (std::int32_t)a[i];
 	return sum;
 #else
