@@ -5924,6 +5924,23 @@ static inline void wasm_apply_rows(const std::int16_t* src, std::int16_t* dst, s
 		if constexpr (std::is_same_v<Weight, std::int8_t>) return wasm_i16x8_load8x8(p);
 		else return wasm_v128_load(p);
 	};
+	// Most chain updates replace one or two rows. Inline those counts to remove
+	// both variable-length inner loops; i16 wrapping makes interleaving exact.
+	if (dst2 == nullptr && ns == na) {
+		auto apply_pairs = [&](int pairs) __attribute__((always_inline)) {
+#pragma clang loop unroll_count(4)
+			for (int k = 0; k < width; k += 8) {
+				v128_t v = wasm_v128_load(src + k);
+				for (int i = 0; i < pairs; ++i) {
+					v = wasm_i16x8_sub(v, load_weight(subs[i] + k));
+					v = wasm_i16x8_add(v, load_weight(adds[i] + k));
+				}
+				wasm_v128_store(dst + k, v);
+			}
+		};
+		if (ns == 1) { apply_pairs(1); return; }
+		if (ns == 2) { apply_pairs(2); return; }
+	}
 	for (int k = 0; k < width; k += 32) {
 		v128_t v0 = wasm_v128_load(src + k + 0);
 		v128_t v1 = wasm_v128_load(src + k + 8);
