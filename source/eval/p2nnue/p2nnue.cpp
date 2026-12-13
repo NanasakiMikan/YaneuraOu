@@ -6451,6 +6451,72 @@ static __attribute__((noinline)) void ensure_perspective(const Position& pos, Co
 #endif
 			_mm256_storeu_si256(reinterpret_cast<__m256i*>(dacc + k), v);
 		}
+#elif defined(__wasm_simd128__)
+		// v128: four 8 x i16 registers (32 elements) per iteration. i16 wrapping addition is
+		// associative and commutative, so any order gives the scalar result exactly.
+		int k = 0;
+		for (; k + 32 <= nft; k += 32) {
+			v128_t v0 = wasm_v128_load(bacc + k + 0);
+			v128_t v1 = wasm_v128_load(bacc + k + 8);
+			v128_t v2 = wasm_v128_load(bacc + k + 16);
+			v128_t v3 = wasm_v128_load(bacc + k + 24);
+#if defined(P2_FT_I8)
+			for (int s = 0; s < ns; ++s) {
+				const std::int8_t* q_ = subs[s] + k;
+				const v128_t w0 = wasm_v128_load(q_ + 0);
+				const v128_t w1 = wasm_v128_load(q_ + 16);
+				v0 = wasm_i16x8_sub(v0, wasm_i16x8_extend_low_i8x16(w0));
+				v1 = wasm_i16x8_sub(v1, wasm_i16x8_extend_high_i8x16(w0));
+				v2 = wasm_i16x8_sub(v2, wasm_i16x8_extend_low_i8x16(w1));
+				v3 = wasm_i16x8_sub(v3, wasm_i16x8_extend_high_i8x16(w1));
+			}
+			for (int a = 0; a < na; ++a) {
+				const std::int8_t* q_ = adds[a] + k;
+				const v128_t w0 = wasm_v128_load(q_ + 0);
+				const v128_t w1 = wasm_v128_load(q_ + 16);
+				v0 = wasm_i16x8_add(v0, wasm_i16x8_extend_low_i8x16(w0));
+				v1 = wasm_i16x8_add(v1, wasm_i16x8_extend_high_i8x16(w0));
+				v2 = wasm_i16x8_add(v2, wasm_i16x8_extend_low_i8x16(w1));
+				v3 = wasm_i16x8_add(v3, wasm_i16x8_extend_high_i8x16(w1));
+			}
+#else
+			for (int s = 0; s < ns; ++s) {
+				const std::int16_t* q_ = subs[s] + k;
+				v0 = wasm_i16x8_sub(v0, wasm_v128_load(q_ + 0));
+				v1 = wasm_i16x8_sub(v1, wasm_v128_load(q_ + 8));
+				v2 = wasm_i16x8_sub(v2, wasm_v128_load(q_ + 16));
+				v3 = wasm_i16x8_sub(v3, wasm_v128_load(q_ + 24));
+			}
+			for (int a = 0; a < na; ++a) {
+				const std::int16_t* q_ = adds[a] + k;
+				v0 = wasm_i16x8_add(v0, wasm_v128_load(q_ + 0));
+				v1 = wasm_i16x8_add(v1, wasm_v128_load(q_ + 8));
+				v2 = wasm_i16x8_add(v2, wasm_v128_load(q_ + 16));
+				v3 = wasm_i16x8_add(v3, wasm_v128_load(q_ + 24));
+			}
+#endif
+			wasm_v128_store(dacc + k + 0, v0);
+			wasm_v128_store(dacc + k + 8, v1);
+			wasm_v128_store(dacc + k + 16, v2);
+			wasm_v128_store(dacc + k + 24, v3);
+		}
+		for (; k < nft; k += 8) {
+			v128_t v = wasm_v128_load(bacc + k);
+#if defined(P2_FT_I8)
+			for (int s = 0; s < ns; ++s) {
+				const v128_t w = wasm_v128_load(subs[s] + k);
+				v = wasm_i16x8_sub(v, wasm_i16x8_extend_low_i8x16(w));
+			}
+			for (int a = 0; a < na; ++a) {
+				const v128_t w = wasm_v128_load(adds[a] + k);
+				v = wasm_i16x8_add(v, wasm_i16x8_extend_low_i8x16(w));
+			}
+#else
+			for (int s = 0; s < ns; ++s) v = wasm_i16x8_sub(v, wasm_v128_load(subs[s] + k));
+			for (int a = 0; a < na; ++a) v = wasm_i16x8_add(v, wasm_v128_load(adds[a] + k));
+#endif
+			wasm_v128_store(dacc + k, v);
+		}
 #else
 		for (int k = 0; k < nft; ++k) {
 			int v = bacc[k];

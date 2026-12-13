@@ -525,6 +525,47 @@ static inline void apply_rows(const std::int16_t* src, std::int16_t* dst, std::i
 		_mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + k), v);
 		if (dst2 != nullptr) _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst2 + k), v);
 	}
+#elif defined(__wasm_simd128__)
+	// v128: 32 elements (four 8 x i16 registers) per iteration. Same i16 wrapping additions,
+	// so the result is identical to the scalar loop.
+	int k = 0;
+	for (; k + 32 <= W; k += 32) {
+		v128_t v0 = wasm_v128_load(src + k + 0);
+		v128_t v1 = wasm_v128_load(src + k + 8);
+		v128_t v2 = wasm_v128_load(src + k + 16);
+		v128_t v3 = wasm_v128_load(src + k + 24);
+		for (int s = 0; s < ns; ++s) {
+			const std::int16_t* q = subs[s] + k;
+			v0 = wasm_i16x8_sub(v0, wasm_v128_load(q + 0));
+			v1 = wasm_i16x8_sub(v1, wasm_v128_load(q + 8));
+			v2 = wasm_i16x8_sub(v2, wasm_v128_load(q + 16));
+			v3 = wasm_i16x8_sub(v3, wasm_v128_load(q + 24));
+		}
+		for (int x = 0; x < na; ++x) {
+			const std::int16_t* q = adds[x] + k;
+			v0 = wasm_i16x8_add(v0, wasm_v128_load(q + 0));
+			v1 = wasm_i16x8_add(v1, wasm_v128_load(q + 8));
+			v2 = wasm_i16x8_add(v2, wasm_v128_load(q + 16));
+			v3 = wasm_i16x8_add(v3, wasm_v128_load(q + 24));
+		}
+		wasm_v128_store(dst + k + 0, v0);
+		wasm_v128_store(dst + k + 8, v1);
+		wasm_v128_store(dst + k + 16, v2);
+		wasm_v128_store(dst + k + 24, v3);
+		if (dst2 != nullptr) {
+			wasm_v128_store(dst2 + k + 0, v0);
+			wasm_v128_store(dst2 + k + 8, v1);
+			wasm_v128_store(dst2 + k + 16, v2);
+			wasm_v128_store(dst2 + k + 24, v3);
+		}
+	}
+	for (; k < W; k += 8) {
+		v128_t v = wasm_v128_load(src + k);
+		for (int s = 0; s < ns; ++s) v = wasm_i16x8_sub(v, wasm_v128_load(subs[s] + k));
+		for (int x = 0; x < na; ++x) v = wasm_i16x8_add(v, wasm_v128_load(adds[x] + k));
+		wasm_v128_store(dst + k, v);
+		if (dst2 != nullptr) wasm_v128_store(dst2 + k, v);
+	}
 #else
 	for (int k = 0; k < W; ++k) {
 		int v = src[k];
