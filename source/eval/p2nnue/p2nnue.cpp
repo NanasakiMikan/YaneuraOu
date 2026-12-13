@@ -8424,6 +8424,36 @@ static int evaluate_internal(const Position& pos, bool dump) {
 #endif
 		}
 #endif
+#elif defined(__wasm_simd128__)
+		// v128: 8 columns per step. (lo * hi) >> FT_TRS is computed as
+		// ((lo << FT_SA) * (hi << FT_SB)) >> 16 in i32 lanes, which is exact and
+		// overflows neither the i16 shifts nor the i32 product.
+		static_assert(FT_HALF % 8 == 0 && THREAT_LO_DIM % 8 == 0 && THREAT_HI_DIM % 8 == 0, "transform の列の単位 (wasm)");
+		const v128_t ccl = wasm_i16x8_splat((short) FT_CLAMP);
+		const v128_t zero = wasm_i32x4_splat(0);
+		// qsearch scales the threat rows; pre-scale into a scratch buffer so the hot loop stays simple.
+		std::int16_t b_scaled[THREAT_ACC_DIM];
+		const std::int16_t* bsrc = b;
+		if (b != nullptr && qs_scale != 256) {
+			for (int i = 0; i < THREAT_ACC_DIM; ++i) b_scaled[i] = (std::int16_t)(((long) b[i] * qs_scale) >> 8);
+			bsrc = b_scaled;
+		}
+		for (int j = 0; j < half; j += 8) {
+			v128_t lo = wasm_v128_load(a + j);
+			v128_t hi = wasm_v128_load(a + j + half);
+			if (bsrc != nullptr) {
+				if (j < THREAT_LO_DIM) lo = wasm_i16x8_add(lo, wasm_i16x8_shl(wasm_v128_load(bsrc + j), FT_KS));
+				if (j < THREAT_HI_DIM) hi = wasm_i16x8_add(hi, wasm_i16x8_shl(wasm_v128_load(bsrc + THREAT_LO_DIM + j), FT_KS));
+			}
+			lo = wasm_i16x8_shl(wasm_i16x8_max(wasm_i16x8_min(lo, ccl), zero), FT_SA);
+			if constexpr (FT_SB > 0) hi = wasm_i16x8_shl(wasm_i16x8_max(wasm_i16x8_min(hi, ccl), zero), FT_SB);
+			else hi = wasm_i16x8_min(hi, ccl);
+			v128_t pl = wasm_i32x4_shr(wasm_i32x4_mul(wasm_i32x4_extend_low_i16x8(lo),
+			                                          wasm_i32x4_extend_low_i16x8(hi)), 16);
+			v128_t ph = wasm_i32x4_shr(wasm_i32x4_mul(wasm_i32x4_extend_high_i16x8(lo),
+			                                          wasm_i32x4_extend_high_i16x8(hi)), 16);
+			wasm_v128_store(out + j, wasm_i16x8_narrow_i32x4(pl, ph));
+		}
 #else
 		auto thr_s = [&](int w) { return qs_scale == 256 ? w : (int)(((long)w * qs_scale) >> 8); };
 		for (int j = 0; j < half; ++j) {
