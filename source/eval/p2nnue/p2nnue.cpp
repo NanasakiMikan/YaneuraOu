@@ -6875,6 +6875,28 @@ static inline void affine16_pf_t(const std::int16_t* __restrict in, const std::i
 			acc[g] = _mm256_add_epi32(acc[g], _mm256_madd_epi16(a, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(wb + g * 16))));
 	}
 	for (int g = 0; g < NG; ++g) _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + g * 8), _mm256_srai_epi32(acc[g], FT_MS));
+#elif defined(__wasm_simd128__)
+	// v128: 4 outputs per vector. The weight pair of an output is contiguous, so
+	// i32x4.dot_i16x8 against a broadcast of the same two inputs gives exactly the
+	// madd_epi16 lanes of the AVX2 path.
+	constexpr int NG = NOUT / 4;
+	constexpr int CE = NOUT * 2;
+	v128_t acc[NG];
+	for (int g = 0; g < NG; ++g) acc[g] = wasm_v128_load(bias_m + g * 4);
+	const int np = in_pad / 2;
+	for (int ip = 0; ip < np; ++ip) {
+		std::int32_t a2;
+		std::memcpy(&a2, in + ip * 2, 4);
+		const v128_t a = wasm_i32x4_splat(a2);
+		const std::int16_t* wb = ws16 + (std::size_t) ip * CE;
+		for (int g = 0; g < NG; ++g)
+			acc[g] = wasm_i32x4_add(acc[g], wasm_i32x4_dot_i16x8(a, wasm_v128_load(wb + g * 8)));
+	}
+	for (int g = 0; g < NG; ++g) {
+		std::int32_t lanes[4];
+		wasm_v128_store(lanes, acc[g]);
+		for (int j = 0; j < 4; ++j) out[g * 4 + j] = lanes[j] >> FT_MS;
+	}
 #else
 	for (int o = 0; o < NOUT; ++o) {
 		std::int64_t s = bias_m[o];
@@ -6939,6 +6961,21 @@ static inline void affine16_t(const std::int16_t* __restrict in, const std::int1
 			acc[g] = _mm256_add_epi32(acc[g], _mm256_madd_epi16(a, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(wb + g * 16))));
 	}
 	for (int g = 0; g < NG; ++g) _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + g * 8), acc[g]);
+#elif defined(__wasm_simd128__)
+	constexpr int NG = NOUT / 4;
+	constexpr int CE = NOUT * 2;
+	v128_t acc[NG];
+	for (int g = 0; g < NG; ++g) acc[g] = wasm_v128_load(bias + g * 4);
+	const int np = in_pad / 2;
+	for (int ip = 0; ip < np; ++ip) {
+		std::int32_t a2;
+		std::memcpy(&a2, in + ip * 2, 4);
+		const v128_t a = wasm_i32x4_splat(a2);
+		const std::int16_t* wb = ws16 + (std::size_t) ip * CE;
+		for (int g = 0; g < NG; ++g)
+			acc[g] = wasm_i32x4_add(acc[g], wasm_i32x4_dot_i16x8(a, wasm_v128_load(wb + g * 8)));
+	}
+	for (int g = 0; g < NG; ++g) wasm_v128_store(out + g * 4, acc[g]);
 #else
 	for (int o = 0; o < NOUT; ++o) {
 		std::int32_t s = bias[o];
@@ -6961,6 +6998,16 @@ static inline std::int32_t dot_i16(const std::int16_t* __restrict a, const std::
 	s = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0x4E));
 	s = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0xB1));
 	std::int32_t sum = _mm_cvtsi128_si32(s);
+	for (; i < n; ++i) sum += (std::int32_t) a[i] * (std::int32_t) w[i];
+	return sum;
+#elif defined(__wasm_simd128__)
+	v128_t acc = wasm_i32x4_splat(0);
+	int i = 0;
+	for (; i + 8 <= n; i += 8)
+		acc = wasm_i32x4_add(acc, wasm_i32x4_dot_i16x8(wasm_v128_load(a + i), wasm_v128_load(w + i)));
+	std::int32_t lanes[4];
+	wasm_v128_store(lanes, acc);
+	std::int32_t sum = lanes[0] + lanes[1] + lanes[2] + lanes[3];
 	for (; i < n; ++i) sum += (std::int32_t) a[i] * (std::int32_t) w[i];
 	return sum;
 #else
@@ -7151,6 +7198,12 @@ static inline void affine_par_sparse(const std::uint8_t* __restrict in, const st
 	for (int g = 0; g < ng; ++g)
 		_mm256_storeu_si256(reinterpret_cast<__m256i*>(out + g * 8), acc[g]);
 }
+#endif
+
+// Non-AVX2 builds (wasm) use the same dense i16 kernel for fc0; it has a portable
+// and a v128 implementation, so the choice does not depend on AVX2.
+#if defined(P2_FT_OUT16) && !defined(P2_FC0_16)
+#define P2_FC0_16 affine16_pf_t
 #endif
 
 // ---------------------------------------------------------------------------
