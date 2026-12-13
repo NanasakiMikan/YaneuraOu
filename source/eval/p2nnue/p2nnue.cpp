@@ -5913,6 +5913,50 @@ static inline void ft32_apply(const std::int32_t* src, std::int32_t* dst, std::i
 }
 #endif
 
+#if defined(__wasm_simd128__)
+// FT_DIM and the validated OPN width are multiples of 32. Read each block before
+// writing so a Finny refresh can update src in place and copy it to dst2.
+static_assert(FT_DIM % 32 == 0, "wasm FT updates require whole 32-column blocks");
+template <typename Weight>
+static inline void wasm_apply_rows(const std::int16_t* src, std::int16_t* dst, std::int16_t* dst2, int width,
+                                   const Weight* const* subs, int ns, const Weight* const* adds, int na) {
+	auto load_weight = [](const Weight* p) {
+		if constexpr (std::is_same_v<Weight, std::int8_t>) return wasm_i16x8_load8x8(p);
+		else return wasm_v128_load(p);
+	};
+	for (int k = 0; k < width; k += 32) {
+		v128_t v0 = wasm_v128_load(src + k + 0);
+		v128_t v1 = wasm_v128_load(src + k + 8);
+		v128_t v2 = wasm_v128_load(src + k + 16);
+		v128_t v3 = wasm_v128_load(src + k + 24);
+		for (int s = 0; s < ns; ++s) {
+			const Weight* q = subs[s] + k;
+			v0 = wasm_i16x8_sub(v0, load_weight(q + 0));
+			v1 = wasm_i16x8_sub(v1, load_weight(q + 8));
+			v2 = wasm_i16x8_sub(v2, load_weight(q + 16));
+			v3 = wasm_i16x8_sub(v3, load_weight(q + 24));
+		}
+		for (int x = 0; x < na; ++x) {
+			const Weight* q = adds[x] + k;
+			v0 = wasm_i16x8_add(v0, load_weight(q + 0));
+			v1 = wasm_i16x8_add(v1, load_weight(q + 8));
+			v2 = wasm_i16x8_add(v2, load_weight(q + 16));
+			v3 = wasm_i16x8_add(v3, load_weight(q + 24));
+		}
+		wasm_v128_store(dst + k + 0, v0);
+		wasm_v128_store(dst + k + 8, v1);
+		wasm_v128_store(dst + k + 16, v2);
+		wasm_v128_store(dst + k + 24, v3);
+		if (dst2 != nullptr) {
+			wasm_v128_store(dst2 + k + 0, v0);
+			wasm_v128_store(dst2 + k + 8, v1);
+			wasm_v128_store(dst2 + k + 16, v2);
+			wasm_v128_store(dst2 + k + 24, v3);
+		}
+	}
+}
+#endif
+
 static void refresh_perspective(const Position& pos, Color persp) {
 	const Net& net = *g_net;
 	StateInfo* st = pos.state();
@@ -6056,6 +6100,9 @@ static void refresh_perspective(const Position& pos, Color persp) {
 		for (int a = 0; a < na; ++a) { ft_corr_apply(net, addf[a], en.acc, +1); ft_corr_apply(net, addf[a], dacc, +1); }
 #endif
 #else
+#if defined(__wasm_simd128__)
+		wasm_apply_rows(en.acc, en.acc, dacc, FT_DIM, subs, ns, adds, na);
+#else
 		for (int k = 0; k < FT_DIM; ++k) {
 			int v = en.acc[k];
 			for (int s = 0; s < ns; ++s) v -= subs[s][k];
@@ -6063,6 +6110,7 @@ static void refresh_perspective(const Position& pos, Color persp) {
 			en.acc[k] = (std::int16_t)v;
 			dacc[k]   = (std::int16_t)v;
 		}
+#endif
 #if defined(P2_FT_I8)
 		for (int s = 0; s < ns; ++s) { ft_corr_apply(net, subf[s], en.acc, -1); ft_corr_apply(net, subf[s], dacc, -1); }
 		for (int a = 0; a < na; ++a) { ft_corr_apply(net, addf[a], en.acc, +1); ft_corr_apply(net, addf[a], dacc, +1); }
@@ -6452,71 +6500,7 @@ static __attribute__((noinline)) void ensure_perspective(const Position& pos, Co
 			_mm256_storeu_si256(reinterpret_cast<__m256i*>(dacc + k), v);
 		}
 #elif defined(__wasm_simd128__)
-		// v128: four 8 x i16 registers (32 elements) per iteration. i16 wrapping addition is
-		// associative and commutative, so any order gives the scalar result exactly.
-		int k = 0;
-		for (; k + 32 <= nft; k += 32) {
-			v128_t v0 = wasm_v128_load(bacc + k + 0);
-			v128_t v1 = wasm_v128_load(bacc + k + 8);
-			v128_t v2 = wasm_v128_load(bacc + k + 16);
-			v128_t v3 = wasm_v128_load(bacc + k + 24);
-#if defined(P2_FT_I8)
-			for (int s = 0; s < ns; ++s) {
-				const std::int8_t* q_ = subs[s] + k;
-				const v128_t w0 = wasm_v128_load(q_ + 0);
-				const v128_t w1 = wasm_v128_load(q_ + 16);
-				v0 = wasm_i16x8_sub(v0, wasm_i16x8_extend_low_i8x16(w0));
-				v1 = wasm_i16x8_sub(v1, wasm_i16x8_extend_high_i8x16(w0));
-				v2 = wasm_i16x8_sub(v2, wasm_i16x8_extend_low_i8x16(w1));
-				v3 = wasm_i16x8_sub(v3, wasm_i16x8_extend_high_i8x16(w1));
-			}
-			for (int a = 0; a < na; ++a) {
-				const std::int8_t* q_ = adds[a] + k;
-				const v128_t w0 = wasm_v128_load(q_ + 0);
-				const v128_t w1 = wasm_v128_load(q_ + 16);
-				v0 = wasm_i16x8_add(v0, wasm_i16x8_extend_low_i8x16(w0));
-				v1 = wasm_i16x8_add(v1, wasm_i16x8_extend_high_i8x16(w0));
-				v2 = wasm_i16x8_add(v2, wasm_i16x8_extend_low_i8x16(w1));
-				v3 = wasm_i16x8_add(v3, wasm_i16x8_extend_high_i8x16(w1));
-			}
-#else
-			for (int s = 0; s < ns; ++s) {
-				const std::int16_t* q_ = subs[s] + k;
-				v0 = wasm_i16x8_sub(v0, wasm_v128_load(q_ + 0));
-				v1 = wasm_i16x8_sub(v1, wasm_v128_load(q_ + 8));
-				v2 = wasm_i16x8_sub(v2, wasm_v128_load(q_ + 16));
-				v3 = wasm_i16x8_sub(v3, wasm_v128_load(q_ + 24));
-			}
-			for (int a = 0; a < na; ++a) {
-				const std::int16_t* q_ = adds[a] + k;
-				v0 = wasm_i16x8_add(v0, wasm_v128_load(q_ + 0));
-				v1 = wasm_i16x8_add(v1, wasm_v128_load(q_ + 8));
-				v2 = wasm_i16x8_add(v2, wasm_v128_load(q_ + 16));
-				v3 = wasm_i16x8_add(v3, wasm_v128_load(q_ + 24));
-			}
-#endif
-			wasm_v128_store(dacc + k + 0, v0);
-			wasm_v128_store(dacc + k + 8, v1);
-			wasm_v128_store(dacc + k + 16, v2);
-			wasm_v128_store(dacc + k + 24, v3);
-		}
-		for (; k < nft; k += 8) {
-			v128_t v = wasm_v128_load(bacc + k);
-#if defined(P2_FT_I8)
-			for (int s = 0; s < ns; ++s) {
-				const v128_t w = wasm_v128_load(subs[s] + k);
-				v = wasm_i16x8_sub(v, wasm_i16x8_extend_low_i8x16(w));
-			}
-			for (int a = 0; a < na; ++a) {
-				const v128_t w = wasm_v128_load(adds[a] + k);
-				v = wasm_i16x8_add(v, wasm_i16x8_extend_low_i8x16(w));
-			}
-#else
-			for (int s = 0; s < ns; ++s) v = wasm_i16x8_sub(v, wasm_v128_load(subs[s] + k));
-			for (int a = 0; a < na; ++a) v = wasm_i16x8_add(v, wasm_v128_load(adds[a] + k));
-#endif
-			wasm_v128_store(dacc + k, v);
-		}
+		wasm_apply_rows(bacc, dacc, nullptr, nft, subs, ns, adds, na);
 #else
 		for (int k = 0; k < nft; ++k) {
 			int v = bacc[k];
